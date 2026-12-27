@@ -71,48 +71,31 @@ typedef NS_ENUM(NSInteger, SileoBinaryState) {
 
 static SileoBinaryState sileo_binary_state(const char *path)
 {
-    // Accept the exact package binary and the ad hoc CodeDirectory form iOS
-    // creates when launching it. The patched executable has the same two forms.
-    static const unsigned char stock[][CC_SHA256_DIGEST_LENGTH] = {
-        // Binary in the bundled Debian package.
-        {0x90, 0xfe, 0x89, 0x71, 0xb8, 0xe9, 0xb6, 0xf0,
-         0xac, 0xef, 0xc2, 0x68, 0x24, 0xea, 0x50, 0xc5,
-         0x69, 0x99, 0x5d, 0x67, 0x98, 0x1e, 0x6a, 0x1b,
-         0xc0, 0x68, 0xc5, 0x15, 0x64, 0x15, 0x35, 0x52},
-        // The same executable after the installed CodeDirectory was marked ad hoc.
-        {0x5f, 0xab, 0x8f, 0xdc, 0x8a, 0x59, 0xfa, 0x6d,
-         0x4d, 0x21, 0xf4, 0xe9, 0x4b, 0x4c, 0xad, 0x20,
-         0xb6, 0x75, 0xa5, 0x21, 0xda, 0x49, 0x40, 0xef,
-         0x65, 0x44, 0xd5, 0x65, 0xb5, 0x49, 0x34, 0x16},
-    };
-    static const unsigned char patched[][CC_SHA256_DIGEST_LENGTH] = {
-        // Bundled, signed replacement.
-        {0x0c, 0x0f, 0xe0, 0x4c, 0x9c, 0xdd, 0x07, 0xfc,
-         0xc8, 0x9b, 0xec, 0xa5, 0x42, 0x01, 0x21, 0xf9,
-         0x25, 0x73, 0x94, 0x1b, 0xb0, 0xe6, 0x70, 0xd7,
-         0x51, 0x25, 0xa3, 0x40, 0x00, 0x8d, 0xff, 0x87},
-        // The replacement after the installed CodeDirectory is marked ad hoc.
-        {0xef, 0xcd, 0xac, 0x2f, 0xe2, 0x62, 0x46, 0x05,
-         0xbc, 0xe1, 0xd2, 0xc0, 0xe7, 0x81, 0xf2, 0x30,
-         0x95, 0x03, 0x3b, 0x4c, 0x63, 0xfe, 0x65, 0xc7,
-         0x3e, 0x2f, 0xe7, 0x40, 0x7e, 0xf2, 0xd0, 0x75},
-    };
+    // Identify the binary by the two instructions changed by the patch, not by
+    // a whole-file hash: re-signing the bundle (ldid/codesign) replaces the
+    // CodeDirectory bytes while leaving the instructions intact.
+    static const off_t kStockFirstOffset = 0x9ea4;
+    static const off_t kStockSecondOffset = 0x170110;
+    static const uint32_t kStockFirstInstruction = 0x940b7b66U;
+    static const uint32_t kStockSecondInstruction = 0x9405e2cbU;
+    static const uint32_t kPatchedInstruction = 0x52800000U;
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return SileoBinaryUnknown;
     struct stat st;
+    uint32_t magic = 0, first = 0, second = 0;
     BOOL valid = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
-                 (st.st_size == 4539872 || st.st_size == 4517744);
-    void *bytes = valid ? mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+                 st.st_size > kStockSecondOffset + (off_t)sizeof(uint32_t) &&
+                 pread(fd, &magic, sizeof(magic), 0) == sizeof(magic) &&
+                 pread(fd, &first, sizeof(first), kStockFirstOffset) == sizeof(first) &&
+                 pread(fd, &second, sizeof(second), kStockSecondOffset) == sizeof(second) &&
+                 magic == 0xfeedfacfU;
     close(fd);
-    if (bytes == MAP_FAILED) return SileoBinaryUnknown;
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(bytes, (CC_LONG)st.st_size, digest);
-    munmap(bytes, (size_t)st.st_size);
-    for (size_t i = 0; i < sizeof stock / sizeof stock[0]; i++) {
-        if (memcmp(digest, stock[i], sizeof stock[i]) == 0) return SileoBinaryStock;
+    if (!valid) return SileoBinaryUnknown;
+    if (first == kStockFirstInstruction && second == kStockSecondInstruction) {
+        return SileoBinaryStock;
     }
-    for (size_t i = 0; i < sizeof patched / sizeof patched[0]; i++) {
-        if (memcmp(digest, patched[i], sizeof patched[i]) == 0) return SileoBinaryPatched;
+    if (first == kPatchedInstruction && second == kPatchedInstruction) {
+        return SileoBinaryPatched;
     }
     return SileoBinaryUnknown;
 }
