@@ -66,10 +66,6 @@ jobs:
           gmake -j$(sysctl -n hw.logicalcpu) OPENSSL=1
           sudo cp trustcache /opt/procursus/bin/
 
-      - name: Install libarchive
-        run: |
-          brew install libarchive
-
       - name: Download Bootstraps
         run: |
           set -x
