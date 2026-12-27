@@ -732,6 +732,12 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
 
 - (NSError *)finalizeBootstrap
 {
+    // lsd was started before the jailbreak and does not carry the rootless
+    // hooks (including the embedded-registration gate) yet. Restart it so
+    // package scripts and uicache can register apps during this run.
+    exec_cmd_trusted(JBROOT_PATH("/usr/bin/killall"), "-9", "lsd", NULL);
+    usleep(1000 * 1000);
+
     // Initial setup on first jailbreak
     if ([[NSFileManager defaultManager] fileExistsAtPath:JBROOT_PATH(@"/prep_bootstrap.sh")]) {
         [[DOUIManager sharedInstance] sendLog:@"Finalizing Bootstrap" debug:NO];
@@ -748,6 +754,19 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
     if (helperError) return helperError;
     NSError *sileoError = [self repairSileoExecutable];
     if (sileoError) return sileoError;
+
+    // Register the repaired Sileo now; an earlier package-script uicache may
+    // have failed before lsd was restarted with the rootless hooks.
+    int uicacheResult = -1;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        uicacheResult = exec_cmd_trusted(JBROOT_PATH("/usr/bin/uicache"), "-a", NULL);
+        if (uicacheResult == 0) break;
+        usleep(500 * 1000);
+    }
+    if (uicacheResult != 0) {
+        [[DOUIManager sharedInstance] sendLog:[NSString stringWithFormat:
+            @"Warning: uicache returned %d", uicacheResult] debug:NO];
+    }
 
     // The ElleKit source needs this key before Sileo can refresh it. Bundle
     // the keyring so a fresh bootstrap does not depend on network access.

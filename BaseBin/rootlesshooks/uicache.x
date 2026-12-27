@@ -10,9 +10,9 @@
 // The entry point that still takes the same per-app dictionary is
 //   -registerContainerizedApplicationWithInfoDictionaries:operationUUID:
 //        requestContext:saveObserver:registrationError:
-// which takes a flat array of registration dictionaries (plugins are siblings
-// of the app dictionary under _LSBundlePlugins are flattened out) and reports
-// failure through registrationError. lsd gates it behind
+// which takes a flat array of registration dictionaries (entries nested under
+// _LSBundlePlugins are flattened out as siblings) and reports failure through
+// registrationError. lsd gates it behind
 // -[_LSDModifyClient clientIsEntitledForEmbeddedRegistrationOperations], which
 // the lsd half of this fix (lsd.x) forces to YES.
 
