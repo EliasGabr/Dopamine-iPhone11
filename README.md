@@ -2,8 +2,8 @@
 
 # Dopamine
 
-> **This fork targets one device: iPhone 11 Pro (iPhone12,3) on iOS 27.2 (24B119).**
-> It is the only device and build it was tested on. See [IPHONE12-3.md](IPHONE12-3.md) for what was changed, how to build, and known limits. Downloads are on this repository's Releases page. For every other device, use upstream Dopamine.
+> **This fork targets iPhone 11 (iPhone12,1) on iOS 27.2.1 (24B156).**
+> It is based on sijan2/Dopamine's iPhone 11 Pro fork and has not been tested on a physical device yet. See [IPHONE12-1.md](IPHONE12-1.md) for the port notes, build workflow, and installation. Downloads are on this repository's Releases page.
 
 A rootless semi-untethered jailbreak for iOS 15.0 - 17.3.1 (arm64e), iOS 15.0 - 18.7.1, 26.0 - 26.0.1 (A12/A13), iOS 27.0 - 27.2.1 (A13) and iOS 15.0 - 18.7.1 (arm64). More details will follow here soon.
 
