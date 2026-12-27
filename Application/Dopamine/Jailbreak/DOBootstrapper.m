@@ -63,6 +63,52 @@ static int set_sileo_file_permissions(const char *path, mode_t mode)
     return result;
 }
 
+static BOOL file_matches_sha256(const char *path, off_t expectedSize, const unsigned char (*expectedHashes)[CC_SHA256_DIGEST_LENGTH], size_t hashCount)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return NO;
+    struct stat st;
+    BOOL valid = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size == expectedSize;
+    void *bytes = valid ? mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    close(fd);
+    if (bytes == MAP_FAILED) return NO;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(bytes, (CC_LONG)st.st_size, digest);
+    munmap(bytes, (size_t)st.st_size);
+    for (size_t i = 0; i < hashCount; i++) {
+        if (memcmp(digest, expectedHashes[i], CC_SHA256_DIGEST_LENGTH) == 0) return YES;
+    }
+    return NO;
+}
+
+static BOOL sileo_helper_is_patched(const char *path)
+{
+    static const unsigned char expected[][CC_SHA256_DIGEST_LENGTH] = {
+        {0xb5, 0x49, 0xdc, 0x74, 0xca, 0x53, 0x68, 0x3d,
+         0x6a, 0x84, 0xde, 0xca, 0x44, 0xc0, 0x3a, 0x55,
+         0x8d, 0x64, 0x97, 0xdf, 0xd9, 0x1d, 0x7f, 0x98,
+         0xc7, 0x68, 0x75, 0xc6, 0x89, 0x3a, 0xe2, 0xab},
+    };
+    return file_matches_sha256(path, 51744, expected, sizeof(expected) / sizeof(expected[0]));
+}
+
+static BOOL sileo_executable_is_valid_patched(const char *path)
+{
+    static const unsigned char expected[][CC_SHA256_DIGEST_LENGTH] = {
+        // Bundled, ad-hoc signed replacement (CodeDirectory flags = 0).
+        {0x0c, 0x0f, 0xe0, 0x4c, 0x9c, 0xdd, 0x07, 0xfc,
+         0xc8, 0x9b, 0xec, 0xa5, 0x42, 0x01, 0x21, 0xf9,
+         0x25, 0x73, 0x94, 0x1b, 0xb0, 0xe6, 0x70, 0xd7,
+         0x51, 0x25, 0xa3, 0x40, 0x00, 0x8d, 0xff, 0x87},
+        // Same replacement after csadhoc_fix_executable sets CS_ADHOC (flags = 0x2).
+        {0xef, 0xcd, 0xac, 0x2f, 0xe2, 0x62, 0x46, 0x05,
+         0xbc, 0xe1, 0xd2, 0xc0, 0xe7, 0x81, 0xf2, 0x30,
+         0x95, 0x03, 0x3b, 0x4c, 0x63, 0xfe, 0x65, 0xc7,
+         0x3e, 0x2f, 0xe7, 0x40, 0x7e, 0xf2, 0xd0, 0x75},
+    };
+    return file_matches_sha256(path, 4517744, expected, sizeof(expected) / sizeof(expected[0]));
+}
+
 typedef NS_ENUM(NSInteger, SileoBinaryState) {
     SileoBinaryUnknown,
     SileoBinaryStock,
@@ -621,14 +667,21 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
     // rootless install that path is on the sealed system volume, so its
     // parent-process check cannot begin. The bundled helper changes only
     // that path; its parent validation and entitlements are preserved.
-    NSString *fixedPath = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"giveMeRoot-sileo-fixed.bin"];
-    NSError *error = nil;
-    if (![fileManager contentsEqualAtPath:helperPath andPath:fixedPath]) {
+    // Stored zstd-compressed so IPA signers cannot re-sign it or strip its
+    // private entitlements.
+    if (!sileo_helper_is_patched(helperPath.fileSystemRepresentation)) {
+        NSString *fixedZstPath = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"giveMeRoot-sileo-fixed.bin.zst"];
         NSString *stagingPath = [helperPath stringByAppendingFormat:@".dopamine-%d", getpid()];
         [fileManager removeItemAtPath:stagingPath error:nil];
-        if (![fileManager copyItemAtPath:fixedPath toPath:stagingPath error:&error]) {
+        NSError *error = [self decompressZstd:fixedZstPath toTar:stagingPath];
+        if (error) {
             [fileManager removeItemAtPath:stagingPath error:nil];
             return error;
+        }
+        if (!sileo_helper_is_patched(stagingPath.fileSystemRepresentation)) {
+            [fileManager removeItemAtPath:stagingPath error:nil];
+            return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising
+                                   userInfo:@{NSLocalizedDescriptionKey: @"Invalid bundled Sileo root helper"}];
         }
         if (set_sileo_file_permissions(stagingPath.fileSystemRepresentation, 04755) != 0) {
             int savedErrno = errno;
@@ -677,23 +730,27 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
     // Sileo 2.5.1 uses a root persona on iOS 13+, but this build's persona
     // spawn fails with EPERM on iOS 27. These two instruction changes select
     // Sileo's existing giveMeRoot path for APT and other root commands.
-    NSString *fixedPath = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"sileo-persona-fixed.bin"];
-    NSError *error = nil;
-    SileoBinaryState state = sileo_binary_state(sileoPath.fileSystemRepresentation);
-    if (state == SileoBinaryUnknown) {
-        [[DOUIManager sharedInstance] sendLog:@"Skipping unsupported Sileo executable" debug:YES];
-        return nil;
-    }
-    if (state == SileoBinaryStock) {
-        if (sileo_binary_state(fixedPath.fileSystemRepresentation) != SileoBinaryPatched) {
-            return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising
-                                   userInfo:@{NSLocalizedDescriptionKey: @"Invalid bundled Sileo executable"}];
+    // Stored zstd-compressed so IPA signers cannot re-sign it or strip its
+    // private entitlements.
+    if (!sileo_executable_is_valid_patched(sileoPath.fileSystemRepresentation)) {
+        SileoBinaryState state = sileo_binary_state(sileoPath.fileSystemRepresentation);
+        if (state == SileoBinaryUnknown) {
+            [[DOUIManager sharedInstance] sendLog:@"Skipping unsupported Sileo executable" debug:YES];
+            return nil;
         }
+        NSString *fixedZstPath = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"sileo-persona-fixed.bin.zst"];
         NSString *stagingPath = [sileoPath stringByAppendingFormat:@".dopamine-%d", getpid()];
         [fileManager removeItemAtPath:stagingPath error:nil];
-        if (![fileManager copyItemAtPath:fixedPath toPath:stagingPath error:&error]) {
+        NSError *error = [self decompressZstd:fixedZstPath toTar:stagingPath];
+        if (error) {
             [fileManager removeItemAtPath:stagingPath error:nil];
             return error;
+        }
+        if (sileo_binary_state(stagingPath.fileSystemRepresentation) != SileoBinaryPatched ||
+            !sileo_executable_is_valid_patched(stagingPath.fileSystemRepresentation)) {
+            [fileManager removeItemAtPath:stagingPath error:nil];
+            return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising
+                                   userInfo:@{NSLocalizedDescriptionKey: @"Invalid bundled Sileo executable"}];
         }
         if (set_sileo_file_permissions(stagingPath.fileSystemRepresentation, 0755) != 0) {
             int savedErrno = errno;

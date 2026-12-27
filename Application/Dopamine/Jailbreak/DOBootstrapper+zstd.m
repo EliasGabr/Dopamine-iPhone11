@@ -77,6 +77,7 @@
     size_t total_bytes_written = 0;
     size_t bytes_read;
     size_t bytes_written;
+    size_t last_ret = 1;
     while (1) {
         // Read input data into the input buffer
         bytes_read = fread(input_buffer, 1, BUFFER_SIZE, input_file);
@@ -99,7 +100,7 @@
         in.size = bytes_read;
         in.pos = 0;
 
-        while (in.pos < in.size) {
+        do {
             // Initialize the output buffer
             out.dst = output_buffer;
             out.size = BUFFER_SIZE;
@@ -116,21 +117,24 @@
                 fclose(output_file);
                 return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedDecompressing userInfo:@{NSLocalizedDescriptionKey : [NSString stringWithFormat:@"Failed to decompress input data: %s", ZSTD_getErrorName(ret)]}];
             }
+            last_ret = ret;
 
             // Write the decompressed data to the output file
-            bytes_written = fwrite(output_buffer, 1, out.pos, output_file);
-            if (bytes_written != out.pos) {
-                ZSTD_freeDStream(dstream);
-                free(output_buffer);
-                free(input_buffer);
-                ZSTD_freeDCtx(dctx);
-                fclose(input_file);
-                fclose(output_file);
-                return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedDecompressing userInfo:@{NSLocalizedDescriptionKey : [NSString stringWithFormat:@"Failed to write output file: %s", strerror(errno)]}];
-            }
+            if (out.pos > 0) {
+                bytes_written = fwrite(output_buffer, 1, out.pos, output_file);
+                if (bytes_written != out.pos) {
+                    ZSTD_freeDStream(dstream);
+                    free(output_buffer);
+                    free(input_buffer);
+                    ZSTD_freeDCtx(dctx);
+                    fclose(input_file);
+                    fclose(output_file);
+                    return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedDecompressing userInfo:@{NSLocalizedDescriptionKey : [NSString stringWithFormat:@"Failed to write output file: %s", strerror(errno)]}];
+                }
 
-            total_bytes_written += bytes_written;
-        }
+                total_bytes_written += bytes_written;
+            }
+        } while (in.pos < in.size || (out.pos == out.size && ret != 0));
 
         total_bytes_read += bytes_read;
     }
@@ -141,7 +145,14 @@
     free(input_buffer);
     ZSTD_freeDCtx(dctx);
     fclose(input_file);
-    fclose(output_file);
+    int close_result = fclose(output_file);
+
+    if (total_bytes_read == 0 || last_ret != 0) {
+        return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedDecompressing userInfo:@{NSLocalizedDescriptionKey : @"Truncated ZSTD input stream"}];
+    }
+    if (close_result != 0) {
+        return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedDecompressing userInfo:@{NSLocalizedDescriptionKey : [NSString stringWithFormat:@"Failed to close output file: %s", strerror(errno)]}];
+    }
 
     return nil;
 }

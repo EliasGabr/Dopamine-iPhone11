@@ -55,11 +55,23 @@ static BOOL new_registerApplicationDictionary(id self, SEL _cmd, NSDictionary *d
 		}
 	}
 
+	Method containerizedMethod = class_getInstanceMethod(object_getClass(self), containerized);
+	char returnType[16] = {0};
+	if (containerizedMethod) {
+		method_getReturnType(containerizedMethod, returnType, sizeof(returnType));
+	}
+
 	NSError *error = nil;
 	@try {
-		((id (*)(id, SEL, NSArray *, NSUUID *, id, id, NSError **))objc_msgSend)(
-			self, containerized, infoDictionaries, [NSUUID UUID],
-			requestContext, nil, &error);
+		if (returnType[0] == '@') {
+			(void)((id (*)(id, SEL, NSArray *, NSUUID *, id, id, NSError **))objc_msgSend)(
+				self, containerized, infoDictionaries, [NSUUID UUID],
+				requestContext, nil, &error);
+		} else {
+			((void (*)(id, SEL, NSArray *, NSUUID *, id, id, NSError **))objc_msgSend)(
+				self, containerized, infoDictionaries, [NSUUID UUID],
+				requestContext, nil, &error);
+		}
 	}
 	@catch (NSException *exception) {
 		NSLog(@"[rootlesshooks] registration of %@ threw %@: %@", dictionary[@"Path"], exception.name, exception.reason);
