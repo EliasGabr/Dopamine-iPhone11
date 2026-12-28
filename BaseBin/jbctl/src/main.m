@@ -16,6 +16,7 @@ void print_usage(void)
 {
 	printf("Usage: jbctl <command> <arguments>\n\
 Available commands:\n\
+	internal exec_root <path> [args...]\tRun a binary as root outside the sandbox (Trollminus helper bridge)\n\
 	proc_set_debugged <pid>\t\tMarks the process with the given pid as being debugged, allowing invalid code pages inside of it\n\
 	trustcache info\t\t\tPrint info about all jailbreak related trustcaches and the cdhashes contained in them\n\
 	trustcache clear\t\tClears all existing cdhashes from the jailbreaks trustcache\n\

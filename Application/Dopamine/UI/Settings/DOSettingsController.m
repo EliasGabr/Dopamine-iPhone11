@@ -650,7 +650,16 @@
 
 - (void)reinstallPackageManagersPressed
 {
-    [self.navigationController pushViewController:[[DOPkgManagerPickerViewController alloc] init] animated:YES];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = [[DOEnvironmentManager sharedManager] reinstallPackageManagers];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"TrollStore"
+                message:(error ? error.localizedDescription : @"TrollStore deployed to /var/jb/Applications")
+                preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:DOLocalizedString(@"Button_Close") style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:alert animated:YES completion:nil];
+        });
+    });
 }
 
 - (void)changeMobilePasswordWithAuthenticationPressed

@@ -8,6 +8,7 @@
 #import "DOBootstrapper.h"
 #import "DOBootstrapper+zstd.h"
 #import "DOEnvironmentManager.h"
+#import "DOTrollminusDeployer.h"
 #import "DOUIManager.h"
 #import <libjailbreak/info.h>
 #import <libjailbreak/util.h>
@@ -37,126 +38,6 @@ static NSDictionary *gBundledPackages = @{
     @"libroot-dopamine" : LIBROOT_DOPAMINE_BUNDLED_VERSION,
     @"dopamine-basebin-link" : BASEBIN_LINK_BUNDLED_VERSION,
     @"launchctl" : LAUNCHCTL_BUNDLED_VERSION,
-};
-
-static int set_sileo_file_permissions(const char *path, mode_t mode)
-{
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (fd < 0) return -1;
-    struct stat st;
-    int result = fstat(fd, &st);
-    if (result == 0 && !S_ISREG(st.st_mode)) {
-        errno = EINVAL;
-        result = -1;
-    }
-    if (result == 0) result = fchown(fd, 0, 0);
-    // chown clears setuid, so mode must be applied after ownership.
-    if (result == 0) result = fchmod(fd, mode);
-    if (result == 0) result = fstat(fd, &st);
-    if (result == 0 && (st.st_uid != 0 || st.st_gid != 0 || (st.st_mode & 07777) != mode)) {
-        errno = EPERM;
-        result = -1;
-    }
-    int savedErrno = errno;
-    close(fd);
-    errno = savedErrno;
-    return result;
-}
-
-static BOOL file_matches_sha256(const char *path, off_t expectedSize, const unsigned char (*expectedHashes)[CC_SHA256_DIGEST_LENGTH], size_t hashCount)
-{
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (fd < 0) return NO;
-    struct stat st;
-    BOOL valid = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size == expectedSize;
-    void *bytes = valid ? mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
-    close(fd);
-    if (bytes == MAP_FAILED) return NO;
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(bytes, (CC_LONG)st.st_size, digest);
-    munmap(bytes, (size_t)st.st_size);
-    for (size_t i = 0; i < hashCount; i++) {
-        if (memcmp(digest, expectedHashes[i], CC_SHA256_DIGEST_LENGTH) == 0) return YES;
-    }
-    return NO;
-}
-
-static BOOL sileo_helper_is_patched(const char *path)
-{
-    static const unsigned char expected[][CC_SHA256_DIGEST_LENGTH] = {
-        {0xb5, 0x49, 0xdc, 0x74, 0xca, 0x53, 0x68, 0x3d,
-         0x6a, 0x84, 0xde, 0xca, 0x44, 0xc0, 0x3a, 0x55,
-         0x8d, 0x64, 0x97, 0xdf, 0xd9, 0x1d, 0x7f, 0x98,
-         0xc7, 0x68, 0x75, 0xc6, 0x89, 0x3a, 0xe2, 0xab},
-    };
-    return file_matches_sha256(path, 51744, expected, sizeof(expected) / sizeof(expected[0]));
-}
-
-static BOOL sileo_executable_is_valid_patched(const char *path)
-{
-    static const unsigned char expected[][CC_SHA256_DIGEST_LENGTH] = {
-        // Bundled, ad-hoc signed replacement (CodeDirectory flags = 0).
-        {0x0c, 0x0f, 0xe0, 0x4c, 0x9c, 0xdd, 0x07, 0xfc,
-         0xc8, 0x9b, 0xec, 0xa5, 0x42, 0x01, 0x21, 0xf9,
-         0x25, 0x73, 0x94, 0x1b, 0xb0, 0xe6, 0x70, 0xd7,
-         0x51, 0x25, 0xa3, 0x40, 0x00, 0x8d, 0xff, 0x87},
-        // Same replacement after csadhoc_fix_executable sets CS_ADHOC (flags = 0x2).
-        {0xef, 0xcd, 0xac, 0x2f, 0xe2, 0x62, 0x46, 0x05,
-         0xbc, 0xe1, 0xd2, 0xc0, 0xe7, 0x81, 0xf2, 0x30,
-         0x95, 0x03, 0x3b, 0x4c, 0x63, 0xfe, 0x65, 0xc7,
-         0x3e, 0x2f, 0xe7, 0x40, 0x7e, 0xf2, 0xd0, 0x75},
-    };
-    return file_matches_sha256(path, 4517744, expected, sizeof(expected) / sizeof(expected[0]));
-}
-
-typedef NS_ENUM(NSInteger, SileoBinaryState) {
-    SileoBinaryUnknown,
-    SileoBinaryStock,
-    SileoBinaryPatched,
-};
-
-static SileoBinaryState sileo_binary_state(const char *path)
-{
-    // Identify the binary by the two instructions changed by the patch, not by
-    // a whole-file hash: re-signing the bundle (ldid/codesign) replaces the
-    // CodeDirectory bytes while leaving the instructions intact.
-    static const off_t kStockFirstOffset = 0x9ea4;
-    static const off_t kStockSecondOffset = 0x170110;
-    static const uint32_t kStockFirstInstruction = 0x940b7b66U;
-    static const uint32_t kStockSecondInstruction = 0x9405e2cbU;
-    static const uint32_t kPatchedInstruction = 0x52800000U;
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (fd < 0) return SileoBinaryUnknown;
-    struct stat st;
-    uint32_t magic = 0, first = 0, second = 0;
-    BOOL valid = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
-                 st.st_size > kStockSecondOffset + (off_t)sizeof(uint32_t) &&
-                 pread(fd, &magic, sizeof(magic), 0) == sizeof(magic) &&
-                 pread(fd, &first, sizeof(first), kStockFirstOffset) == sizeof(first) &&
-                 pread(fd, &second, sizeof(second), kStockSecondOffset) == sizeof(second) &&
-                 magic == 0xfeedfacfU;
-    close(fd);
-    if (!valid) return SileoBinaryUnknown;
-    if (first == kStockFirstInstruction && second == kStockSecondInstruction) {
-        return SileoBinaryStock;
-    }
-    if (first == kPatchedInstruction && second == kPatchedInstruction) {
-        return SileoBinaryPatched;
-    }
-    return SileoBinaryUnknown;
-}
-
-struct hfs_mount_args {
-    char    *fspec;
-    uid_t    hfs_uid;        /* uid that owns hfs files (standard HFS only) */
-    gid_t    hfs_gid;        /* gid that owns hfs files (standard HFS only) */
-    mode_t    hfs_mask;        /* mask to be applied for hfs perms  (standard HFS only) */
-    uint32_t hfs_encoding;        /* encoding for this volume (standard HFS only) */
-    struct    timezone hfs_timezone;    /* user time zone info (standard HFS only) */
-    int        flags;            /* mounting flags, see below */
-    int     journal_tbuffer_size;   /* size in bytes of the journal transaction buffer */
-    int        journal_flags;          /* flags to pass to journal_open/create */
-    int        journal_disable;        /* don't use journaling (potentially dangerous) */
 };
 
 NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
@@ -631,16 +512,10 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
 
 - (NSError *)installPackageManagers
 {
-    NSArray *enabledPackageManagers = [[DOUIManager sharedInstance] enabledPackageManagers];
-    for (NSDictionary *packageManagerDict in enabledPackageManagers) {
-        NSString *path = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:packageManagerDict[@"Package"]];
-        NSString *name = packageManagerDict[@"Display Name"];
-        int r = [self installPackage:path];
-        if (r != 0) {
-            return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising userInfo:@{NSLocalizedDescriptionKey : [NSString stringWithFormat:@"Failed to install %@: %d\n", name, r]}];
-        }
-    }
-    return nil;
+    // Trollminus: no Sileo, no Zebra. Drop the patched TrollStore.app straight into /var/jb/Applications.
+    return [DOTrollminusDeployer deployWithProgress:^(NSString *message) {
+        [[DOUIManager sharedInstance] sendLog:message debug:NO];
+    }];
 }
 
 - (BOOL)shouldInstallPackage:(NSString *)identifier
@@ -654,144 +529,11 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
     return [installedVersion numericalVersionRepresentation] < [bundledVersion numericalVersionRepresentation];
 }
 
-- (NSError *)repairSileoRootHelper
-{
-    // The replacement is built for this exact helper layout. Leave later
-    // Sileo versions to their own package scripts.
-    if (![[self installedVersionForPackageWithIdentifier:@"org.coolstar.sileo"] isEqualToString:@"2.5.1"]) return nil;
-    NSString *helperPath = JBROOT_PATH(@"/Applications/Sileo.app/giveMeRoot");
-    NSFileManager *fileManager = [NSFileManager defaultManager];
-    if (![fileManager fileExistsAtPath:helperPath]) return nil;
-
-    // Sileo 2.5.1 checks /Applications/Sileo.app/Sileo in giveMeRoot. On a
-    // rootless install that path is on the sealed system volume, so its
-    // parent-process check cannot begin. The bundled helper changes only
-    // that path; its parent validation and entitlements are preserved.
-    // Stored zstd-compressed so IPA signers cannot re-sign it or strip its
-    // private entitlements.
-    if (!sileo_helper_is_patched(helperPath.fileSystemRepresentation)) {
-        NSString *fixedZstPath = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"giveMeRoot-sileo-fixed.bin.zst"];
-        NSString *stagingPath = [helperPath stringByAppendingFormat:@".dopamine-%d", getpid()];
-        [fileManager removeItemAtPath:stagingPath error:nil];
-        NSError *error = [self decompressZstd:fixedZstPath toTar:stagingPath];
-        if (error) {
-            [fileManager removeItemAtPath:stagingPath error:nil];
-            return error;
-        }
-        if (!sileo_helper_is_patched(stagingPath.fileSystemRepresentation)) {
-            [fileManager removeItemAtPath:stagingPath error:nil];
-            return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising
-                                   userInfo:@{NSLocalizedDescriptionKey: @"Invalid bundled Sileo root helper"}];
-        }
-        if (set_sileo_file_permissions(stagingPath.fileSystemRepresentation, 04755) != 0) {
-            int savedErrno = errno;
-            [fileManager removeItemAtPath:stagingPath error:nil];
-            return [NSError errorWithDomain:NSPOSIXErrorDomain code:savedErrno
-                                   userInfo:@{NSLocalizedDescriptionKey: @"Failed preparing Sileo root helper permissions"}];
-        }
-        if (rename(stagingPath.fileSystemRepresentation, helperPath.fileSystemRepresentation) != 0) {
-            int savedErrno = errno;
-            [fileManager removeItemAtPath:stagingPath error:nil];
-            return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising
-                                   userInfo:@{NSLocalizedDescriptionKey:
-                                       [NSString stringWithFormat:@"Failed replacing Sileo root helper: %s", strerror(savedErrno)]}];
-        }
-    }
-    if (set_sileo_file_permissions(helperPath.fileSystemRepresentation, 04755) != 0) {
-        return [NSError errorWithDomain:NSPOSIXErrorDomain code:errno
-                               userInfo:@{NSLocalizedDescriptionKey: @"Failed setting Sileo root helper permissions"}];
-    }
-
-    cdhash_t *cdhashes = NULL;
-    uint32_t count = 0;
-    file_collect_untrusted_cdhashes_by_path(helperPath.fileSystemRepresentation, &cdhashes, &count);
-    if (count > 1 || (count == 1 && !cdhashes)) {
-        free(cdhashes);
-        return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising
-                               userInfo:@{NSLocalizedDescriptionKey: @"Invalid Sileo root helper signature"}];
-    }
-    int trustResult = count == 1 ? jb_trustcache_add_cdhashes(cdhashes, 1) : 0;
-    free(cdhashes);
-    if (trustResult != 0) {
-        return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising
-                               userInfo:@{NSLocalizedDescriptionKey:
-                                   [NSString stringWithFormat:@"Failed trusting Sileo root helper: %d", trustResult]}];
-    }
-    return nil;
-}
-
-- (NSError *)repairSileoExecutable
-{
-    if (![[self installedVersionForPackageWithIdentifier:@"org.coolstar.sileo"] isEqualToString:@"2.5.1"]) return nil;
-    NSString *sileoPath = JBROOT_PATH(@"/Applications/Sileo.app/Sileo");
-    NSFileManager *fileManager = [NSFileManager defaultManager];
-    if (![fileManager fileExistsAtPath:sileoPath]) return nil;
-
-    // Sileo 2.5.1 uses a root persona on iOS 13+, but this build's persona
-    // spawn fails with EPERM on iOS 27. These two instruction changes select
-    // Sileo's existing giveMeRoot path for APT and other root commands.
-    // Stored zstd-compressed so IPA signers cannot re-sign it or strip its
-    // private entitlements.
-    if (!sileo_executable_is_valid_patched(sileoPath.fileSystemRepresentation)) {
-        SileoBinaryState state = sileo_binary_state(sileoPath.fileSystemRepresentation);
-        if (state == SileoBinaryUnknown) {
-            [[DOUIManager sharedInstance] sendLog:@"Skipping unsupported Sileo executable" debug:YES];
-            return nil;
-        }
-        NSString *fixedZstPath = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"sileo-persona-fixed.bin.zst"];
-        NSString *stagingPath = [sileoPath stringByAppendingFormat:@".dopamine-%d", getpid()];
-        [fileManager removeItemAtPath:stagingPath error:nil];
-        NSError *error = [self decompressZstd:fixedZstPath toTar:stagingPath];
-        if (error) {
-            [fileManager removeItemAtPath:stagingPath error:nil];
-            return error;
-        }
-        if (sileo_binary_state(stagingPath.fileSystemRepresentation) != SileoBinaryPatched ||
-            !sileo_executable_is_valid_patched(stagingPath.fileSystemRepresentation)) {
-            [fileManager removeItemAtPath:stagingPath error:nil];
-            return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising
-                                   userInfo:@{NSLocalizedDescriptionKey: @"Invalid bundled Sileo executable"}];
-        }
-        if (set_sileo_file_permissions(stagingPath.fileSystemRepresentation, 0755) != 0) {
-            int savedErrno = errno;
-            [fileManager removeItemAtPath:stagingPath error:nil];
-            return [NSError errorWithDomain:NSPOSIXErrorDomain code:savedErrno
-                                   userInfo:@{NSLocalizedDescriptionKey: @"Failed preparing Sileo executable permissions"}];
-        }
-        if (rename(stagingPath.fileSystemRepresentation, sileoPath.fileSystemRepresentation) != 0) {
-            int savedErrno = errno;
-            [fileManager removeItemAtPath:stagingPath error:nil];
-            return [NSError errorWithDomain:NSPOSIXErrorDomain code:savedErrno
-                                   userInfo:@{NSLocalizedDescriptionKey: @"Failed replacing Sileo executable"}];
-        }
-    }
-    if (set_sileo_file_permissions(sileoPath.fileSystemRepresentation, 0755) != 0) {
-        return [NSError errorWithDomain:NSPOSIXErrorDomain code:errno
-                               userInfo:@{NSLocalizedDescriptionKey: @"Failed setting Sileo executable permissions"}];
-    }
-
-    cdhash_t *cdhashes = NULL;
-    uint32_t count = 0;
-    file_collect_untrusted_cdhashes_by_path(sileoPath.fileSystemRepresentation, &cdhashes, &count);
-    if (count > 1 || (count == 1 && !cdhashes)) {
-        free(cdhashes);
-        return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising
-                               userInfo:@{NSLocalizedDescriptionKey: @"Invalid Sileo executable signature"}];
-    }
-    int trustResult = count == 1 ? jb_trustcache_add_cdhashes(cdhashes, 1) : 0;
-    free(cdhashes);
-    if (trustResult != 0) {
-        return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising
-                               userInfo:@{NSLocalizedDescriptionKey: @"Failed trusting Sileo executable"}];
-    }
-    return nil;
-}
-
 - (NSError *)finalizeBootstrap
 {
     // lsd was started before the jailbreak and does not carry the rootless
     // hooks (including the embedded-registration gate) yet. Restart it so
-    // package scripts and uicache can register apps during this run.
+    // uicache can register apps during this run.
     exec_cmd_trusted(JBROOT_PATH("/usr/bin/killall"), "-9", "lsd", NULL);
     usleep(1000 * 1000);
 
@@ -802,72 +544,8 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
         if (r != 0) {
             return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising userInfo:@{NSLocalizedDescriptionKey : [NSString stringWithFormat:@"prep_bootstrap.sh returned %d\n", r]}];
         }
-        
-        NSError *error = [self installPackageManagers];
-        if (error) return error;
     }
 
-    NSError *helperError = [self repairSileoRootHelper];
-    if (helperError) return helperError;
-    NSError *sileoError = [self repairSileoExecutable];
-    if (sileoError) return sileoError;
-
-    // Register the repaired Sileo now; an earlier package-script uicache may
-    // have failed before lsd was restarted with the rootless hooks.
-    int uicacheResult = -1;
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        uicacheResult = exec_cmd_trusted(JBROOT_PATH("/usr/bin/uicache"), "-a", NULL);
-        if (uicacheResult == 0) break;
-        usleep(500 * 1000);
-    }
-    if (uicacheResult != 0) {
-        [[DOUIManager sharedInstance] sendLog:[NSString stringWithFormat:
-            @"Warning: uicache returned %d", uicacheResult] debug:NO];
-    }
-
-    // The ElleKit source needs this key before Sileo can refresh it. Bundle
-    // the keyring so a fresh bootstrap does not depend on network access.
-    if (![self installedVersionForPackageWithIdentifier:@"dhinakg-keyring"]) {
-        NSString *keyringPath = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"dhinakg-keyring.deb"];
-        int r = [self installPackage:keyringPath];
-        if (r != 0) {
-            return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising
-                                   userInfo:@{NSLocalizedDescriptionKey:
-                                       [NSString stringWithFormat:@"Failed to install ElleKit keyring: %d", r]}];
-        }
-    }
-
-    // Sileo copies package indexes here while running as mobile. An absent or
-    // root-owned cache makes GET fail even when APT's own lists are valid.
-    NSFileManager *fileManager = [NSFileManager defaultManager];
-    NSString *sileoListsPath = JBROOT_PATH(@"/var/lib/apt/sileolists");
-    NSDictionary *mobileOwner = @{NSFileOwnerAccountID: @501, NSFileGroupOwnerAccountID: @501};
-    NSError *cacheError = nil;
-    if (![fileManager createDirectoryAtPath:sileoListsPath withIntermediateDirectories:YES
-                                attributes:@{NSFileOwnerAccountID: @501,
-                                             NSFileGroupOwnerAccountID: @501,
-                                             NSFilePosixPermissions: @0755}
-                                     error:&cacheError] ||
-        ![fileManager setAttributes:@{NSFileOwnerAccountID: @501,
-                                     NSFileGroupOwnerAccountID: @501,
-                                     NSFilePosixPermissions: @0755}
-                      ofItemAtPath:sileoListsPath error:&cacheError]) {
-        return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising
-                               userInfo:@{NSLocalizedDescriptionKey:
-                                   [NSString stringWithFormat:@"Failed preparing Sileo package lists: %@", cacheError.localizedDescription]}];
-    }
-    NSArray<NSString *> *cachedNames = [fileManager contentsOfDirectoryAtPath:sileoListsPath error:&cacheError];
-    if (!cachedNames) return cacheError;
-    for (NSString *name in cachedNames) {
-        NSString *cachedPath = [sileoListsPath stringByAppendingPathComponent:name];
-        NSDictionary *attributes = [fileManager attributesOfItemAtPath:cachedPath error:&cacheError];
-        if (!attributes) return cacheError;
-        if ([attributes[NSFileType] isEqualToString:NSFileTypeRegular] &&
-            ![fileManager setAttributes:mobileOwner ofItemAtPath:cachedPath error:&cacheError]) {
-            return cacheError;
-        }
-    }
-    
     BOOL shouldInstallLibroot = [self shouldInstallPackage:@"libroot-dopamine"];
     BOOL shouldInstallLibkrw = [self shouldInstallPackage:@"libkrw0-dopamine"];
     BOOL shouldInstallBasebinLink = [self shouldInstallPackage:@"dopamine-basebin-link"];
@@ -875,7 +553,7 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
     if (__builtin_available(iOS 19.0, *)) {
         shouldInstallLaunchctl = [self shouldInstallPackage:@"launchctl"];
     }
-    
+
     if (shouldInstallLibroot || shouldInstallLibkrw || shouldInstallBasebinLink || shouldInstallLaunchctl) {
         [[DOUIManager sharedInstance] sendLog:@"Updating Bundled Packages" debug:NO];
 
@@ -890,13 +568,13 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
             int r = [self installPackage:librootPath];
             if (r != 0) return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising userInfo:@{NSLocalizedDescriptionKey : [NSString stringWithFormat:@"Failed to install libroot: %d\n", r]}];
         }
-        
+
         if (shouldInstallLibkrw) {
             NSString *libkrwPath = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"libkrw-dopamine.deb"];
             int r = [self installPackage:libkrwPath];
             if (r != 0) return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising userInfo:@{NSLocalizedDescriptionKey : [NSString stringWithFormat:@"Failed to install the libkrw plugin: %d\n", r]}];
         }
-        
+
         if (shouldInstallBasebinLink) {
             // Clean symlinks from earlier Dopamine versions
             if ([self fileOrSymlinkExistsAtPath:JBROOT_PATH(@"/usr/bin/opainject")]) {
@@ -909,14 +587,28 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
                 [[NSFileManager defaultManager] removeItemAtPath:JBROOT_PATH(@"/usr/lib/libjailbreak.dylib") error:nil];
             }
             if ([self fileOrSymlinkExistsAtPath:JBROOT_PATH(@"/usr/bin/libjailbreak.dylib")]) {
-                // Yes this exists >.< was a typo
                 [[NSFileManager defaultManager] removeItemAtPath:JBROOT_PATH(@"/usr/bin/libjailbreak.dylib") error:nil];
             }
-            
+
             NSString *basebinLinkPath = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"basebin-link.deb"];
             int r = [self installPackage:basebinLinkPath];
             if (r != 0) return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising userInfo:@{NSLocalizedDescriptionKey : [NSString stringWithFormat:@"Failed to install basebin link: %d\n", r]}];
         }
+    }
+
+    // Trollminus payload: patched TrollStore -> /var/jb/Applications (runs on first install and on every upgrade)
+    NSError *trollStoreError = [self installPackageManagers];
+    if (trollStoreError) return trollStoreError;
+
+    // Register the freshly deployed apps; an earlier uicache may have failed before lsd was restarted.
+    int uicacheResult = -1;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        uicacheResult = exec_cmd_trusted(JBROOT_PATH("/usr/bin/uicache"), "-a", NULL);
+        if (uicacheResult == 0) break;
+        usleep(500 * 1000);
+    }
+    if (uicacheResult != 0) {
+        [[DOUIManager sharedInstance] sendLog:[NSString stringWithFormat:@"Warning: uicache returned %d", uicacheResult] debug:NO];
     }
 
     return nil;

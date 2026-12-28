@@ -1,12 +1,12 @@
-"Credits_Made_By" = "by opa334, ElleKit by évelyne";
+"Credits_Made_By" = "Terminus by EliasGabr · TrollStore by opa334 · Trollminus build";
 
 // Log
 "Status_Title_Jailbreaking" = "Jailbreaking";
 "Log_Error" = "Error";
 
 // Jailbreak Button
-"Button_Jailbreak_Title" = "Jailbreak";
-"Status_Title_Jailbroken" = "Jailbroken";
+"Button_Jailbreak_Title" = "Install Trollminus";
+"Status_Title_Jailbroken" = "Trollminus Ready";
 "Unsupported" = "Unsupported";
 
 // Action Menu
@@ -50,7 +50,7 @@
 "Button_Hide_Jailbreak" = "Hide Jailbreak";
 "Button_Unhide_Jailbreak" = "Unhide Jailbreak";
 "Button_Refresh_Jailbreak_Apps" = "Refresh Jailbreak Apps";
-"Button_Reinstall_Package_Managers" = "Reinstall Package Managers";
+"Button_Reinstall_Package_Managers" = "Reinstall TrollStore";
 "Button_Change_Mobile_Password" = "Change \"mobile\" Password";
 
 // Settings Hints
@@ -126,6 +126,8 @@
 "Bypassing SPTM (%@)" = "Bypassing SPTM (%@)";
 
 // Package Manager selection
-"Status_Title_Select_Package_Managers" = "Select Package Manager(s)";
-"Select_Package_Managers_Install_Message" = "If you are unsure which one to select, select Sileo";
+"Status_Title_Select_Package_Managers" = "TrollStore";
+"Select_Package_Managers_Install_Message" = "TrollStore installs every IPA into /var/jb/Applications — no CoreTrust, uninstallable, full TrollStore feature set.";
 "Continue" = "Continue";
+
+"TrollStore_Deploy_Log" = "Deploying TrollStore to /var/jb/Applications";

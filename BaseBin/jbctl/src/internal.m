@@ -179,6 +179,18 @@ int jbctl_handle_internal(const char *command, int argc, char* argv[])
 		}
 		exec_cmd(JBROOT_PATH("/usr/bin/uicache"), "-a", NULL);
 	}
+	else if (!strcmp(command, "exec_root")) {
+		// Trollminus: run any binary as root + unsandboxed (used by the patched TrollStore root helper
+		// on iOS 27 where persona-99 posix_spawn can fail with EPERM).
+		if (argc > 1) {
+			__block int r = -1;
+			execute_unsandboxed(^{
+				r = execve(argv[1], (char *const *)&argv[1], environ);
+			});
+			return r;
+		}
+		return -1;
+	}
 	else if (!strcmp(command, "install_pkg")) {
 		if (argc > 1) {
 			extern char **environ;
