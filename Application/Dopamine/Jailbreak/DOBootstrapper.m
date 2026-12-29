@@ -42,6 +42,35 @@ static NSDictionary *gBundledPackages = @{
 
 NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
 
+// APFS mount arguments are private and no longer complete in the iOS 26 SDK.
+// Keep the userspace layout needed by mount(2) here so remounting preboot does
+// not depend on the unrelated, forward-declared hfs_mount_args type.
+struct DopamineAPFSMountArgs
+{
+    char *fspec;
+    uint64_t apfs_flags;
+    uint32_t mount_mode;
+    uint32_t pad1;
+    uint32_t unk_flags;
+    union {
+        char snapshot[256];
+        struct {
+            char tier1_dev[128];
+            char tier2_dev[128];
+        };
+    };
+    void *im4p_ptr;
+    uint32_t im4p_size;
+    uint32_t pad2;
+    void *im4m_ptr;
+    uint32_t im4m_size;
+    uint32_t pad3;
+    uint32_t cryptex_type;
+    int32_t auth_mode;
+    uid_t uid;
+    gid_t gid;
+} __attribute__((packed, aligned(4)));
+
 @implementation DOBootstrapper
 
 - (instancetype)init
@@ -119,11 +148,8 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
     if (!writable) {
         flags |= MNT_RDONLY;
     }
-    struct hfs_mount_args mntargs =
-    {
-        .fspec = ppStfs.f_mntfromname,
-        .hfs_mask = 0,
-    };
+    struct DopamineAPFSMountArgs mntargs = {0};
+    mntargs.fspec = ppStfs.f_mntfromname;
     return mount("apfs", ppPath, flags, &mntargs);
 }
 
