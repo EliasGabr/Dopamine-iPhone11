@@ -4,6 +4,8 @@
 #import <sys/mount.h>
 #import <libjailbreak/stock_fixes.h>
 
+extern char **environ;
+
 SInt32 CFUserNotificationDisplayAlert(CFTimeInterval timeout, CFOptionFlags flags, CFURLRef iconURL, CFURLRef soundURL, CFURLRef localizationURL, CFStringRef alertHeader, CFStringRef alertMessage, CFStringRef defaultButtonTitle, CFStringRef alternateButtonTitle, CFStringRef otherButtonTitle, CFOptionFlags *responseFlags) API_AVAILABLE(ios(3.0));
 
 void execute_unsandboxed(void (^block)(void))
