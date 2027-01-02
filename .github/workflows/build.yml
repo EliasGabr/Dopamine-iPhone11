@@ -1,13 +1,9 @@
-name: "Build Dopamine (iPhone12,1 / iOS 27.2.1)"
+name: "Build Trollminus Installer (iPhone12,1 / iOS 27.2.1)"
 
 on:
   push:
-    branches:
-      - main
-      - 3.x
-      - 'iphone12*'
-    paths-ignore:
-      - "*.md"
+    branches: [ main, trollminus, 'iphone12*' ]
+    paths-ignore: [ "*.md" ]
   workflow_dispatch:
 
 concurrency:
@@ -17,18 +13,31 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  TS_REPO: ${{ github.event.inputs.trollstore_repo || format('{0}/TrollStore', github.repository_owner) }}
+  TS_REF: ${{ github.event.inputs.trollstore_ref || 'trollminus' }}
+
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     steps:
       - name: Xcode Setup
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: '26.3'
 
-      - name: Checkout
-        uses: actions/checkout@main
+      - name: Checkout installer
+        uses: actions/checkout@v4
         with:
+          path: installer
+          submodules: recursive
+
+      - name: Checkout TrollStore fork
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TS_REPO }}
+          ref: ${{ env.TS_REF }}
+          path: trollstore
           submodules: recursive
 
       - name: Install Procursus
@@ -36,52 +45,110 @@ jobs:
         with:
           packages: ldid findutils sed coreutils make
 
-      - name: Install better GNU Make
+      - name: Install better GNU Make and TrollStore host deps
         run: |
-          brew install make
-          echo "PATH=$(brew --prefix make)/libexec/gnubin:$PATH" >> $GITHUB_ENV
+          set -euxo pipefail
+
+          # Avoid upgrading Homebrew's dependency graph on Intel macOS 26.
+          # That image has no current bottles and the old command spent about
+          # 50 minutes compiling CMake, OpenSSL and libarchive from source.
+          if ! brew list --formula make >/dev/null 2>&1; then
+            brew install --formula make
+          fi
+          if ! brew list --formula pkgconf >/dev/null 2>&1; then
+            brew install --formula --ignore-dependencies pkg-config
+          fi
+          if ! brew list --formula libarchive >/dev/null 2>&1; then
+            brew install --formula --ignore-dependencies libarchive
+          fi
+
+          if brew list --formula openssl@3 >/dev/null 2>&1; then
+            OPENSSL_FORMULA=openssl@3
+          elif brew list --formula openssl@4 >/dev/null 2>&1; then
+            OPENSSL_FORMULA=openssl@4
+          else
+            brew install --formula --ignore-dependencies openssl@4
+            OPENSSL_FORMULA=openssl@4
+          fi
+
+          OPENSSL_PREFIX="$(brew --prefix "$OPENSSL_FORMULA")"
+          LIBARCHIVE_PREFIX="$(brew --prefix libarchive)"
+          echo "OPENSSL_PREFIX=$OPENSSL_PREFIX" >> "$GITHUB_ENV"
+          echo "PATH=$(brew --prefix make)/libexec/gnubin:$PATH" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$OPENSSL_PREFIX/lib/pkgconfig:$LIBARCHIVE_PREFIX/lib/pkgconfig:/opt/procursus/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+
+          test -f "$OPENSSL_PREFIX/include/openssl/sha.h"
+          test -f "$LIBARCHIVE_PREFIX/include/archive.h"
+
+      - name: Cache THEOS
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/theos
+          key: theos-${{ runner.os }}-${{ runner.arch }}-iphoneos16.5-v1
 
       - name: Install THEOS
         run: |
-          set -x
-          export BASEDIR="$(pwd)"
-          export THEOS="${BASEDIR}/theos"
-          mkdir -p $THEOS
-          curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos >> install-theos.sh
-          gsed -E "/^\s*get_theos\s*$/,+1 s/^(\s*)(get_sdks)\s*$/\1mkdir -p \${THEOS}\/sdks\n\1touch \${THEOS}\/sdks\/sdk\n\1\2/g" -i install-theos.sh
-          bash install-theos.sh
-          curl -L https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz --output $THEOS/sdks/iPhoneOS16.5.sdk.tar.xz
-          gunzip $THEOS/sdks/iPhoneOS16.5.sdk.tar.xz
-          tar -xf $THEOS/sdks/iPhoneOS16.5.sdk.tar -C $THEOS/sdks
-          rm $THEOS/sdks/iPhoneOS16.5.sdk.tar
-          cd $BASEDIR
+          set -euxo pipefail
+          export THEOS="${GITHUB_WORKSPACE}/theos"
+          if [ ! -f "$THEOS/makefiles/common.mk" ]; then
+            rm -rf "$THEOS"
+            mkdir -p "$THEOS"
+            curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos > install-theos.sh
+            gsed -E "/^\\s*get_theos\\s*$/,+1 s/^(\\s*)(get_sdks)\\s*$/\\1mkdir -p \${THEOS}\\/sdks\\n\\1touch \${THEOS}\\/sdks\\/sdk\\n\\1\\2/g" -i install-theos.sh
+            bash install-theos.sh
+          fi
+          if [ ! -d "$THEOS/sdks/iPhoneOS16.5.sdk" ]; then
+            mkdir -p "$THEOS/sdks"
+            curl -fsSL https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz --output "$RUNNER_TEMP/iPhoneOS16.5.sdk.tar.xz"
+            tar -xJf "$RUNNER_TEMP/iPhoneOS16.5.sdk.tar.xz" -C "$THEOS/sdks"
+          fi
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
 
       - name: Build and Install trustcache
         run: |
           set -x
           git clone https://github.com/CRKatri/trustcache
           cd trustcache
-          export CFLAGS="$CFLAGS -I$(brew --prefix openssl)/include"
-          export LDFLAGS="$LDFLAGS -L$(brew --prefix openssl)/lib"
+          export CFLAGS="$CFLAGS -I${OPENSSL_PREFIX}/include"
+          export LDFLAGS="$LDFLAGS -L${OPENSSL_PREFIX}/lib"
           gmake -j$(sysctl -n hw.logicalcpu) OPENSSL=1
           sudo cp trustcache /opt/procursus/bin/
+
+      - name: Build Trollminus TrollStore
+        run: |
+          set -x
+          cd "${GITHUB_WORKSPACE}/trollstore"
+          # ldid ships inside TrollStore.app so installing unsigned IPAs works out of the box
+          curl -fL https://github.com/opa334/ldid/releases/latest/download/ldid --output ./ldid
+          chmod +x ./ldid
+          gmake -j$(sysctl -n hw.logicalcpu) make_trollminus
+          ls -la ./_build/TrollStore.tar
+          cp ./_build/TrollStore.tar "${GITHUB_WORKSPACE}/installer/Application/Dopamine/Resources/TrollStore.tar"
 
       - name: Download Bootstraps
         run: |
           set -x
-          cd Application/Dopamine/Resources
+          cd "${GITHUB_WORKSPACE}/installer/Application/Dopamine/Resources"
           ./download_bootstraps.sh
 
-      - name: Build
+      - name: Build Trollminus Installer
         run: |
           set -x
-          export BASEDIR="$(pwd)"
-          export THEOS="${BASEDIR}/theos"
+          cd "${GITHUB_WORKSPACE}/installer"
           gmake -j$(sysctl -n hw.logicalcpu) NIGHTLY=1
+          ls -la Application/Dopamine.ipa
+
+      - name: Name the IPA
+        run: |
+          set -x
+          cd "${GITHUB_WORKSPACE}/installer"
+          cp Application/Dopamine.ipa "Trollminus Installer.ipa"
+          mkdir -p dist && mv "Trollminus Installer.ipa" dist/
+          unzip -l "dist/Trollminus Installer.ipa" | head -30
 
       - name: Upload IPA
-        uses: actions/upload-artifact@main
+        uses: actions/upload-artifact@v4
         with:
-          name: Dopamine-iPhone11-27.2.1
-          path: ${{ github.workspace }}/Application/Dopamine.ipa
+          name: Trollminus-Installer
+          path: ${{ github.workspace }}/installer/dist/Trollminus Installer.ipa
           if-no-files-found: error

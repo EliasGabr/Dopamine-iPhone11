@@ -4,6 +4,8 @@
 #import <sys/mount.h>
 #import <libjailbreak/stock_fixes.h>
 
+extern char **environ;
+
 SInt32 CFUserNotificationDisplayAlert(CFTimeInterval timeout, CFOptionFlags flags, CFURLRef iconURL, CFURLRef soundURL, CFURLRef localizationURL, CFStringRef alertHeader, CFStringRef alertMessage, CFStringRef defaultButtonTitle, CFStringRef alternateButtonTitle, CFStringRef otherButtonTitle, CFOptionFlags *responseFlags) API_AVAILABLE(ios(3.0));
 
 void execute_unsandboxed(void (^block)(void))
@@ -178,6 +180,18 @@ int jbctl_handle_internal(const char *command, int argc, char* argv[])
 			free(panicMessage);
 		}
 		exec_cmd(JBROOT_PATH("/usr/bin/uicache"), "-a", NULL);
+	}
+	else if (!strcmp(command, "exec_root")) {
+		// Trollminus: run any binary as root + unsandboxed (used by the patched TrollStore root helper
+		// on iOS 27 where persona-99 posix_spawn can fail with EPERM).
+		if (argc > 1) {
+			__block int r = -1;
+			execute_unsandboxed(^{
+				r = execve(argv[1], (char *const *)&argv[1], environ);
+			});
+			return r;
+		}
+		return -1;
 	}
 	else if (!strcmp(command, "install_pkg")) {
 		if (argc > 1) {

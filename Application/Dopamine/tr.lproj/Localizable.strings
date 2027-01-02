@@ -1,12 +1,12 @@
-"Credits_Made_By" = "opa334 ve évelyne tarafından yapılmıştır";
+"Credits_Made_By" = "Terminus: EliasGabr · TrollStore: opa334 · Trollminus build";
 
 // Log
 "Status_Title_Jailbreaking" = "Jailbreak Yapılıyor";
 "Log_Error" = "Başarısız";
 
 // Jailbreak Button
-"Button_Jailbreak_Title" = "Jailbreak";
-"Status_Title_Jailbroken" = "Jailbreakli";
+"Button_Jailbreak_Title" = "Trollminus Kur";
+"Status_Title_Jailbroken" = "Trollminus Hazır";
 /*Unsupported*/
 
 // Action Menu
@@ -48,7 +48,7 @@
 "Button_Hide_Jailbreak" = "Jailbreak'i Sakla";
 "Button_Unhide_Jailbreak" = "Jailbreak'i Göster";
 /*Button_Refresh_Jailbreak_Apps*/
-"Button_Reinstall_Package_Managers" = "Reinstall Package Managers";
+"Button_Reinstall_Package_Managers" = "TrollStore'u Yeniden Kur";
 /*Button_Change_Mobile_Password*/
 
 // Settings Hints

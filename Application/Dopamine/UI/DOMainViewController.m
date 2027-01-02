@@ -9,6 +9,7 @@
 #import "DOUIManager.h"
 #import "DOEnvironmentManager.h"
 #import "DOJailbreaker.h"
+#import "DOTrollminusDeployer.h"
 #import "DOGlobalAppearance.h"
 #import "DOActionMenuButton.h"
 #import "DOUpdateViewController.h"
@@ -138,9 +139,12 @@ extern char **environ;
     }
 
     //Header
+    NSString *deployLine = [DOTrollminusDeployer isDeployed]
+        ? [NSString stringWithFormat:@"TrollStore %@ · /var/jb/Applications", [DOTrollminusDeployer deployedVersion] ?: @"?"]
+        : @"TrollStore → /var/jb/Applications · no CoreTrust";
     DOHeaderView *headerView = [[DOHeaderView alloc] initWithImage: [UIImage imageNamed:@"Dopamine"] subtitles: @[
         [DOGlobalAppearance mainSubtitleString:[[DOEnvironmentManager sharedManager] versionSupportString]],
-        [DOGlobalAppearance secondarySubtitleString:DOLocalizedString(@"Credits_Made_By")],
+        [DOGlobalAppearance secondarySubtitleString:deployLine],
     ]];
     
     [stackView addArrangedSubview:headerView];

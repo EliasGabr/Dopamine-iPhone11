@@ -4,6 +4,22 @@
 <array>
 	<dict>
 		<key>key</key>
+		<string>trollminus</string>
+		<key>name</key>
+		<string>Trollminus</string>
+		<key>image</key>
+		<string>Background_Trollminus.jpg</string>
+		<key>actionMenuColor</key>
+		<string>8A18143A</string>
+		<key>windowColor</key>
+		<string>B00B0818</string>
+		<key>blur</key>
+		<integer>22</integer>
+		<key>titleShadow</key>
+		<true/>
+	</dict>
+	<dict>
+		<key>key</key>
 		<string>default</string>
 		<key>name</key>
 		<string>Dopamine</string>
